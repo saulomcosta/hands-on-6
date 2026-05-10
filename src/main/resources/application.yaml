@@ -16,13 +16,13 @@ spring:
     # - localhost → banco rodando localmente
     # - 5432 → porta padrão do PostgreSQL
     # - orders → nome do banco
-    url: jdbc:postgresql://localhost:5432/orders
+    url: jdbc:postgresql://localhost:5433/appdb
     # Driver JDBC responsável pela comunicação Java ↔ PostgreSQL
     driverClassName: org.postgresql.Driver
     # Usuário do banco de dados
-    username: postgres
+    username: admin
     # Senha do usuário do banco de dados
-    password: postgres
+    password: admin
 
   # =========================
   # CONFIGURAÇÃO DO JPA / HIBERNATE
@@ -188,3 +188,128 @@ spring:
       # - ambiente local leve
       # - aprendizado
       enabled: true
+
+# ========
+# 🪵 PADRÃO DE LOG NO CONSOLE (STDOUT)
+# ========
+#
+# Define como cada linha de log será formatada no console
+# (terminal da aplicação).
+#
+# 👉 Isso é CRÍTICO para:
+# - Observabilidade
+# - Debug em produção
+# - Rastreamento de requisições
+#
+logging:
+  pattern:
+   # ========  📅 %d{HH:mm:ss} → TIMESTAMP  ========
+    #
+    # Mostra o horário em que o log foi gerado.
+    #
+    # Exemplo:
+    # 13:45:21
+    #
+    # ✅ Permite:
+    # - análise de tempo de resposta
+    # - ordenação cronológica
+    # - debugging de eventos concorrentes
+    #
+    # 💡 Pode ser expandido para:
+    # %d{yyyy-MM-dd HH:mm:ss} (mais detalhado)
+    #
+
+    # =========  🧵 [%thread] → NOME DA THREAD =========
+    #
+    # Mostra qual thread executou aquele log.
+    #
+    # Exemplo:
+    # [http-nio-8080-exec-1]
+    # [SimpleAsyncTaskExecutor-3]
+    #
+    # ✅ Permite:
+    # - identificar concorrência
+    # - detectar paralelismo
+    # - entender comportamento assíncrono
+    #
+    # 🔥 ESSENCIAL para sistemas com:
+    # - RabbitMQ
+    # - Kafka
+    # - processamento paralelo
+    #
+
+    # ======= 🔗 [%X{correlationId}] → CONTEXTO MDC =======
+    #
+    # Recupera o valor armazenado no MDC (Mapped Diagnostic Context)
+    #
+    # Exemplo:
+    # MDC.put("correlationId", "abc-123")
+    #
+    # Resultado no log:
+    # [abc-123]
+    #
+    # ✅ PERMITE:
+    # - rastreamento ponta-a-ponta
+    # - correlação entre serviços
+    # - debug distribuído
+    #
+    # 🔥 EXTREMAMENTE IMPORTANTE:
+    # Sem isso, você NÃO consegue:
+    # - rastrear uma requisição completa
+    # - entender fluxo de eventos
+    #
+    # 👉 padrão usado em:
+    # - microservices
+    # - sistemas financeiros
+    # - plataformas distribuídas
+    #
+
+    # ======== 📊 %-5level → NÍVEL DO LOG ========
+    #
+    # Mostra o nível do log com padding de 5 caracteres
+    #
+    # Exemplos:
+    # INFO
+    # ERROR
+    # WARN
+    #
+    # O "-5" garante alinhamento visual:
+    #
+    # INFO  (com espaço)
+    # ERROR
+    #
+    # ✅ facilita leitura no console
+    #
+
+    # ======== 🧠 %logger → CLASSE ORIGEM DO LOG ========
+    #
+    # Mostra o nome da classe que gerou o log
+    #
+    # Exemplo:
+    # com.hands_on.arquiteto.service.OrderService
+    #
+    # ✅ Permite:
+    # - identificar origem do log
+    # - navegar rapidamente no código
+    #
+    # 💡 Pode reduzir tamanho:
+    # %logger{36}
+    #
+
+    # ========= 📝 %msg → MENSAGEM DO LOG ========
+    #
+    # Conteúdo que você escreveu no log (log.info, log.error, etc.)
+    #
+    # Exemplo:
+    # "Pedido criado com sucesso | orderId=123"
+    #
+
+    # ======== ⏎ %n → QUEBRA DE LINHA ========
+    #
+    # Garante que cada log fique em uma linha separada
+    #
+    # ✅ essencial para leitura correta
+    #
+    console: "%d{HH:mm:ss} [%thread] [%X{correlationId}] %-5level %logger - %msg%n"
+
+

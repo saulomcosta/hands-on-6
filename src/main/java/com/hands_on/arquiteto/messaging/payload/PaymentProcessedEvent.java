@@ -5,78 +5,117 @@ import java.util.UUID;
 /**
  * ========= 💳 EVENTO DE DOMÍNIO: PAYMENT PROCESSED =========
  *
- * 🧠 VISÃO GERAL: Este evento representa um fato de negócio que já aconteceu no sistema:
+ * 🧠 VISÃO GERAL:
+ *
+ * Este evento representa um fato de negócio que já aconteceu no sistema:
  *
  * 👉 "O pagamento de um pedido foi processado com sucesso"
  *
- * Este NÃO é um DTO e nem uma entidade de banco. É um EVENTO DE DOMÍNIO, utilizado para comunicação
- * assíncrona entre componentes.
+ * ----------- ⚠️ IMPORTANTE:
  *
- * ---------- 🎯 OBJETIVO -----------
+ * Este NÃO é: ❌ entidade de banco (JPA) ❌ DTO de API (HTTP/REST)
  *
- * Permitir que outros serviços reajam ao processamento de pagamento, sem acoplamento direto ao
- * PaymentConsumer.
+ * ✅ É um EVENTO DE DOMÍNIO
+ *
+ * 👉 utilizado exclusivamente para comunicação assíncrona entre serviços em uma arquitetura
+ * orientada a eventos (Event-Driven Architecture - EDA)
+ *
+ * ----------- 🎯 OBJETIVO ----------
+ *
+ * Permitir que outros componentes reajam ao evento de pagamento processado, sem acoplamento direto
+ * ao PaymentConsumer.
  *
  * Exemplo:
  *
- * PaymentProcessedEvent ↓ EmailConsumer → envia e-mail ↓ NotificationService → envia push
+ * PaymentProcessedEvent ↓ EmailConsumer → envia e-mail ↓ NotificationService → envia push / SMS
  *
+ * 👉 novos consumidores podem ser adicionados sem alterar o fluxo existente
  *
- * ----------- 📡 CONTEXTO NO FLUXO (EVENT-DRIVEN) -----------
+ * ------------ 📡 CONTEXTO NO FLUXO (EVENT-DRIVEN) ------------
  *
  * OrderCreatedEvent ↓ PaymentConsumer ↓ ✅ PaymentProcessedEvent (este evento) ↓ EmailConsumer
  *
+ * 👉 Cada evento representa um estado do processo de negócio
  *
- * ---------- ✅ BENEFÍCIOS -------------
+ * ------------- 🔗 OBSERVABILIDADE — CORRELATION ID ------------
  *
- * - Desacoplamento entre serviços - Alta escalabilidade - Facilidade de extensão (novos
- * consumidores podem surgir) - Clareza semântica (eventos representam fatos reais do domínio)
+ * Este evento inclui um campo:
  *
+ * 👉 correlationId
  *
- * ----------- 📦 POR QUE USAR RECORD? -----------
+ * ✅ Função: - rastrear o fluxo ponta-a-ponta - correlacionar logs entre serviços - permitir debug
+ * distribuído
  *
- * - Imutável (dados não podem ser alterados após criação) - Thread-safe (seguro em ambientes
- * concorrentes) - Menos código (não precisa de getters, setters, equals, hashCode)
+ * Exemplo de rastreamento:
  *
- * 👉 Ideal para eventos de domínio
+ * [correlationId=abc-123] Pedido criado [correlationId=abc-123] Pagamento processado
+ * [correlationId=abc-123] Email enviado
  *
+ * ⚠️ IMPORTANTE:
  *
- * ---------------- 📊 CAMPO DO EVENTO ---------------
+ * O MDC (Mapped Diagnostic Context): ❌ NÃO é propagado automaticamente entre serviços
  *
- * orderId:
+ * 👉 Por isso: ✅ O correlationId PRECISA viajar dentro do evento
  *
- * - Identificador único do pedido - Permite correlacionar eventos ao longo do fluxo - Usado por
- * consumidores (ex: EmailConsumer)
+ * -------------- 📦 ESTRUTURA DO EVENTO -----------
  *
+ * Este evento deve conter apenas os dados necessários:
  *
- * -------------- ⚠️ BOAS PRÁTICAS ------------
+ * ✅ orderId → identifica o pedido ✅ correlationId → rastreamento distribuído
  *
- * ✅ Manter o evento enxuto (apenas dados necessários) ✅ Não adicionar lógica de negócio ✅ Evitar
- * dependência de outras classes
+ * ❌ NÃO incluir: - entidade completa (Order) - dados desnecessários - lógica de negócio
  *
- * ❌ NÃO FAZER: - Não enviar entidade completa (Order) - Não incluir regras ou validações
- *
- *
- * --------------- 🔒 IDEMPOTÊNCIA (CONTEXTO) ---------------
+ * ---------- 🔒 IDEMPOTÊNCIA (CRÍTICO EM PRODUÇÃO) ----------
  *
  * Consumidores deste evento devem garantir:
  *
- * ✅ O mesmo evento NÃO pode gerar efeitos duplicados
+ * ✅ o mesmo evento NÃO pode gerar efeitos duplicados
  *
- * Exemplo: - Email não pode ser enviado duas vezes
+ * Exemplo: - e-mail não pode ser enviado duas vezes - pagamento não pode ser processado duas vezes
  *
+ * 👉 Estratégia: - verificar estado no banco antes de executar
  *
- * --------------- 🚀 EVOLUÇÃO FUTURA ---------
+ * --------------- 📦 POR QUE USAR RECORD? -----------
  *
- * Este evento pode evoluir para incluir metadados:
+ * ✅ Imutável → não pode ser alterado após criação ✅ Thread-safe → seguro em ambientes concorrentes
+ * ✅ Menos código → sem getters/setters
  *
- * - version (controle de compatibilidade) - correlationId (rastreamento distribuído) - createdAt
- * (auditoria)
+ * 👉 Ideal para eventos em mensageria
+ *
+ * --------------- 🚀 EVOLUÇÃO FUTURA (PRODUÇÃO REAL) ---------------
+ *
+ * Este evento pode ser estendido com:
+ *
+ * - Instant createdAt → timestamp - String version → versionamento - String source → origem do
+ * evento
  *
  * Exemplo:
  *
- * public record PaymentProcessedEvent( UUID orderId, String version, Instant createdAt ) {}
+ * public record PaymentProcessedEvent( UUID orderId, String correlationId, Instant createdAt,
+ * String version ) {}
  *
  */
-public record PaymentProcessedEvent(UUID orderId) {
+public record PaymentProcessedEvent(
+
+        /**
+         * 🆔 ID DO PEDIDO
+         *
+         * - Identificador único do pedido - Usado para correlacionar eventos ao longo do fluxo -
+         * Permite buscar dados no banco
+         */
+        UUID orderId,
+
+        /**
+         * 🔗 CORRELATION ID
+         *
+         * - Identificador da requisição original - Permite rastrear o fluxo completo entre serviços
+         *
+         * Exemplo: HTTP → Service → RabbitMQ → Consumer → Email
+         *
+         * 👉 SEM esse campo: ❌ não é possível correlacionar logs ❌ debugging em produção fica
+         * extremamente difícil
+         */
+        String correlationId
+
+) {
 }

@@ -4,73 +4,130 @@ import java.math.BigDecimal;
 import java.util.UUID;
 
 /**
- * 📌 Evento de Domínio: OrderCreatedEvent
+ * ========= 📦 EVENTO DE DOMÍNIO: ORDER CREATED =========
  *
- * 🧠 Representa um fato de negócio que já aconteceu no sistema: "Um pedido foi criado".
+ * 🧠 VISÃO GERAL:
  *
- * ⚠️ IMPORTANTE: Este NÃO é um DTO qualquer e nem uma entidade. É um EVENTO DE DOMÍNIO — ou seja,
- * ele comunica uma mudança de estado relevante.
+ * Este evento representa um fato de negócio já ocorrido:
  *
- * ----------- 🎯 OBJETIVO ----------
+ * 👉 "Um pedido foi criado no sistema"
  *
- * Permitir que outros componentes/serviços reajam a este evento de forma desacoplada, sem depender
- * diretamente do OrderService.
+ * -------- ⚠️ IMPORTANTE:
  *
- * Exemplo:
+ * Este NÃO é: ❌ entidade de banco (JPA) ❌ DTO de API HTTP
  *
- * OrderCreatedEvent → → PaymentService processa pagamento → NotificationService envia email
+ * ✅ É um EVENTO DE DOMÍNIO
  *
+ * 👉 Usado para comunicação assíncrona entre serviços em uma arquitetura orientada a eventos (EDA)
  *
- * ------------ ✅ BENEFÍCIOS --------
+ * ------------ 🎯 OBJETIVO ------------
  *
- * - Desacoplamento entre serviços - Fácil expansão (novos consumidores podem surgir) - Arquitetura
- * orientada a eventos (EDA) - Escalabilidade e resiliência
+ * Permitir que outros serviços reajam à criação de um pedido, sem depender diretamente do
+ * OrderService.
  *
+ * Exemplo de fluxo:
  *
- * ------------ 📦 POR QUE USAR RECORD? ----------
+ * OrderCreatedEvent ↓ PaymentConsumer → processa pagamento ↓ PaymentProcessedEvent ↓ EmailConsumer
+ * → envia notificação
  *
- * - Imutável (não pode ser alterado depois de criado) - Thread-safe (segurança de thread) por
- * natureza - Menos código (sem getters, setters, equals, hashCode)
+ * 👉 Novos consumidores podem ser adicionados sem alterar o sistema atual
  *
- * 👉 Ideal para eventos!
+ * ------------ 📡 CONTEXTO NO FLUXO (EVENT-DRIVEN) -----------
  *
+ * Controller ↓ OrderService ↓ ✅ OrderCreatedEvent (este evento) ↓ PaymentConsumer
  *
- * ------------📊 CAMPOS DO EVENTO -------------
+ * 👉 Esse evento inicia o pipeline assíncrono de processamento do pedido
  *
- * orderId: - Identificador único do pedido - Usado para rastrear e correlacionar eventos ao longo
- * do fluxo
+ * ------------ 🔗 OBSERVABILIDADE — CORRELATION ID ------------
  *
- * amount: - Valor do pedido - Necessário para processamento de pagamento
+ * Este evento possui o campo:
  *
+ * 👉 correlationId
  *
- * --------------⚠️ BOAS PRÁTICAS -------------
- *
- * ✅ Enviar apenas o necessário (não enviar entidade completa) ✅ Não incluir lógica dentro do evento
- * ✅ Manter compatibilidade (pensar em versionamento futuro)
- *
- * ❌ NÃO FAZER: - Colocar regras de negócio aqui - Depender de outras classes
- *
- *
- * --------------- 🔁 PAPEL NO FLUXO ---------------
- *
- * OrderService cria o evento:
- *
- * OrderCreatedEvent ↓ PaymentConsumer recebe ↓ Gera PaymentProcessedEvent
- *
- *
- * --------------- 🚀 EVOLUÇÃO FUTURA -------------
- *
- * Pode evoluir para:
- *
- * - versionamento (eventVersion) - correlationId (rastreamento distribuído) - timestamp (auditoria)
+ * ✅ Função: - rastrear o fluxo ponta-a-ponta - correlacionar logs entre serviços - permitir debug
+ * distribuído
  *
  * Exemplo:
  *
- * public record OrderCreatedEvent( UUID orderId, BigDecimal amount, String version, Instant
- * createdAt ) {}
+ * [correlationId=abc-123] Pedido criado [correlationId=abc-123] Pagamento iniciado
+ * [correlationId=abc-123] Email enviado
+ *
+ * ⚠️ IMPORTANTE:
+ *
+ * O MDC (Mapped Diagnostic Context): ❌ NÃO é propagado automaticamente entre serviços
+ *
+ * 👉 Portanto: ✅ O correlationId PRECISA ser enviado dentro do evento
+ *
+ * ------------- 📦 ESTRUTURA DO EVENTO ----------
+ *
+ * Este evento contém apenas os dados necessários:
+ *
+ * ✅ orderId → identificação do pedido ✅ amount → valor para processamento financeiro ✅
+ * correlationId → rastreamento do fluxo
+ *
+ * ❌ NÃO incluir: - entidade completa (Order) - lógica de negócio - dados desnecessários
+ *
+ * 👉 Isso mantém: ✔ baixo acoplamento ✔ eventos leves
+ *
+ * -------------- 🔒 IDEMPOTÊNCIA (CRÍTICO) ----------
+ *
+ * Consumidores deste evento devem garantir:
+ *
+ * ✅ o mesmo evento NÃO pode ser processado mais de uma vez
+ *
+ * Exemplo: - não cobrar o pagamento duas vezes
+ *
+ * 👉 Estratégia: - verificar status no banco antes de processar
+ *
+ * --------------📦 POR QUE USAR RECORD? -----------
+ *
+ * ✅ Imutável → não pode ser alterado ✅ Thread-safe → seguro em concorrência ✅ Simples → menos
+ * código boilerplate
+ *
+ * 👉 Ideal para eventos de mensageria
+ *
+ * ---------------- 🚀 EVOLUÇÃO FUTURA (PRODUÇÃO REAL) ---------------
+ *
+ * Este evento pode evoluir para incluir:
+ *
+ * - Instant createdAt → timestamp do evento - String version → controle de versão - String source →
+ * origem do evento
+ *
+ * Exemplo:
+ *
+ * public record OrderCreatedEvent( UUID orderId, BigDecimal amount, String correlationId, Instant
+ * createdAt, String version ) {}
  *
  */
+public record OrderCreatedEvent(
 
-public record OrderCreatedEvent(UUID orderId, BigDecimal amount) {
+        /**
+         * 🆔 ID DO PEDIDO
+         *
+         * - Identificador único do pedido - Permite rastrear o pedido no banco - Usado pelos
+         * consumidores para correlacionar operações
+         */
+        UUID orderId,
+
+        /**
+         * 💰 VALOR DO PEDIDO
+         *
+         * - Necessário para processamento financeiro - Utilizado pelo PaymentConsumer
+         *
+         * ⚠️ Uso de BigDecimal evita erros de precisão
+         */
+        BigDecimal amount,
+
+        /**
+         * 🔗 CORRELATION ID
+         *
+         * - Identificador da requisição original - Permite rastrear todo o fluxo distribuído
+         *
+         * Exemplo: HTTP → Service → RabbitMQ → Consumer
+         *
+         * 👉 SEM esse campo: ❌ impossível correlacionar logs ❌ difícil debugar produção
+         */
+        String correlationId
+
+) {
 }
-

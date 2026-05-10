@@ -1,11 +1,16 @@
 package com.hands_on.arquiteto.entity;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.UUID;
+import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.Id;
+import jakarta.persistence.PrePersist;
+import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
+import jakarta.persistence.Version;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -14,137 +19,183 @@ import lombok.Setter;
 
 
 /**
- * ========== 📦 ENTITY: ORDER (PEDIDO) ==========
+ * =========== 📦 ENTITY: ORDER (PEDIDO) ============
  *
- * 🧠 RESPONSABILIDADE: Representa o modelo de dados de um pedido no sistema, sendo mapeado
- * diretamente para a tabela "orders" no banco.
+ * 🧠 VISÃO GERAL
  *
- * ----------------- 📌 PAPEL NA ARQUITETURA:
+ * Esta classe representa o modelo persistido de um pedido no banco de dados.
  *
- * - Camada de persistência (JPA / Hibernate) - Armazena o estado do pedido ao longo do fluxo - Base
- * para implementação de idempotência
+ * 👉 Ela é a "fonte da verdade" do sistema para pedidos (state store).
  *
- * ---------------- 🚨 IMPORTANTE:
+ * -------------- 🎯 RESPONSABILIDADE
+ * ---------------------------------------------------------------------------------
  *
- * Esta classe: ✅ Representa dados ❌ NÃO contém regras de negócio complexas
+ * ✅ Armazenar o estado do pedido ✅ Permitir rastrear o ciclo de vida (created → processed → etc) ✅
+ * Servir de base para idempotência ✅ Permitir auditoria temporal ✅ Garantir consistência com
+ * concorrência
  *
- * A lógica de processamento deve ficar nos Services/Consumers.
+ * -------------- ⚠️ IMPORTANTE (ARQUITETURA) -------------
  *
- * ---------------- � IDEMPOTÊNCIA (PONTO CRÍTICO)
+ * Esta classe:
  *
- * Esta entidade é peça-chave para idempotência.
+ * ✅ Representa DADOS ❌ NÃO contém regra de negócio ❌ NÃO contém logs ❌ NÃO contém integração com
+ * RabbitMQ
  *
- * 🧠 Como funciona:
+ * 👉 Toda lógica deve existir em Service / Consumer
  *
- * - Cada pedido possui um ID único (UUID) - O campo "status" representa o estado do processamento
+ * -------------- 🔗 PAPEL NA OBSERVABILIDADE ---------------
  *
- * Exemplo de fluxo:
+ * Mesmo sem logs, essa entidade permite responder:
  *
- * 1. Pedido criado → status = "CREATED" 2. Consumer processa pagamento → status = "PROCESSED"
+ * ✅ Quando foi criado? ✅ Quando foi atualizado? ✅ Qual o estado atual? ✅ Alguém sobrescreveu
+ * concorrente?
  *
- * 👉 Se a mesma mensagem chegar novamente:
- *
- * - O sistema consulta o banco - Verifica o status - Se já estiver "PROCESSED" → ignora
- *
- * ✅ Isso evita: - Cobrança duplicada - Processamento duplicado - Inconsistência financeira
- *
- * --------------- ⚠️ CONCLUSÃO:
- *
- * A idempotência NÃO está aqui diretamente, mas esta entidade torna ela possível.
- *
- * A regra de idempotência deve ser implementada no Consumer:
- *
- * if (order.status == PROCESSED) → NÃO processa novamente
+ * 👉 Ou seja: fornece HISTÓRICO e CONTEXTO do sistema
  *
  */
-
 @Entity
-/**
- * Define explicitamente o nome da tabela no banco de dados.
- *
- * Sem isso, o Hibernate usaria "order" por padrão (o que causaria erro, pois ORDER é palavra
- * reservada no PostgreSQL).
- *
- * Aqui foi definido como "orders" para evitar conflito.
- */
-@Table(name = "orders")
-/**
- * Lombok: gera automaticamente getters e setters Evita código boilerplate repetitivo
- */
+@Table(name = "orders") // evita conflito com palavra reservada SQL "order"
 @Getter
 @Setter
-/**
- * Gera construtor vazio (necessário para JPA)
- */
 @NoArgsConstructor
-/**
- * Gera construtor com todos os campos
- */
 @AllArgsConstructor
-/**
- * Builder pattern: Permite criar objetos de forma mais legível e flexível
- *
- * Exemplo: Order.builder() .amount(BigDecimal.valueOf(100)) .status("CREATED") .build();
- */
 @Builder(toBuilder = true)
 public class Order {
 
-
+    // ============
+    // 🔑 IDENTIFICADOR ÚNICO
+    // ============
 
     /**
-     * ============= 🔑 IDENTIFICADOR ÚNICO (UUID) =============
+     * 🆔 ID DO PEDIDO
      *
-     * - Identifica o pedido de forma única - Usado para rastreabilidade em sistemas distribuídos
+     * - Tipo UUID → identificador global único
      *
-     * ✅ Benefícios: - Evita colisão entre serviços - Permite idempotência baseada em ID
+     * ✅ Benefícios: - evita colisão entre serviços - ideal para sistemas distribuídos
      *
-     * ⚠️ IMPORTANTE: Este ID é a base para evitar duplicidade
+     * 👉 Impacto: ✔ base para idempotência ✔ usado em eventos e logs
      */
-
     @Id
     @GeneratedValue
     private UUID id;
 
-    /**
-     * ============= 💰 VALOR DO PEDIDO =============
-     *
-     * Representa o valor monetário do pedido.
-     *
-     * ✅ Uso de BigDecimal: - Evita erro de precisão (ponto flutuante) - Essencial para sistemas
-     * financeiros
-     */
+    // =============
+    // 💰 VALOR DO PEDIDO
+    // =============
 
+    /**
+     * 💰 VALOR FINANCEIRO DO PEDIDO
+     *
+     * ✅ BigDecimal: - evita erro de precisão - obrigatório para sistemas financeiros
+     *
+     * ❌ NÃO usar double ou float
+     *
+     * 👉 Impacto: ✔ precisão financeira ✔ evita bugs críticos
+     */
     private BigDecimal amount;
 
-    /**
-     * ============ 📊 STATUS DO PEDIDO (CONTROLE DE PROCESSAMENTO) =============
-     *
-     * Representa o estado atual do pedido ao longo do sistema.
-     *
-     * 🧠 Papel fundamental para idempotência
-     *
-     * ------------- POSSÍVEIS VALORES:
-     *
-     * - CREATED → Pedido criado, ainda não processado - PROCESSED → Pagamento já realizado - FAILED
-     * → Falha no processamento
-     *
-     * ------------- 🔒 USO NA IDEMPOTÊNCIA:
-     *
-     * Antes de processar um pedido, o sistema deve verificar:
-     *
-     * if (status == PROCESSED) → não processar novamente
-     *
-     * ✅ Isso garante: - Consistência - Segurança financeira - Processamento exatamente uma vez (na
-     * prática)
-     *
-     * ------------- 🚀 MELHORIA FUTURA:
-     *
-     * Em produção, recomenda-se usar ENUM:
-     *
-     * OrderStatus { CREATED, PROCESSED, FAILED }
-     *
-     */
+    // ===========
+    // 📊 STATUS DO PEDIDO
+    // ===========
 
+    /**
+     * 📊 STATUS DO PROCESSO
+     *
+     * Representa o estado do pedido no fluxo de negócio.
+     *
+     * Exemplos: - CREATED - PROCESSED - FAILED
+     *
+     * ---------------- 🔒 USO PARA IDEMPOTÊNCIA
+     *
+     * 👉 Antes de processar:
+     *
+     * if (status == PROCESSED) → NÃO executar novamente
+     *
+     * ------------- 👉 Impacto:
+     *
+     * ✔ evita duplicidade ✔ garante consistência ✔ controla fluxo do sistema
+     */
     private String status;
 
+    // ============
+    // ⏱️ TIMESTAMP DE CRIAÇÃO (OBSERVABILIDADE)
+    // ============
+
+    /**
+     * 🕒 DATA DE CRIAÇÃO
+     *
+     * 👉 Definido automaticamente no momento do INSERT
+     *
+     * ✔ Permite auditoria ✔ Permite análise de tempo de processamento
+     *
+     * nullable = false → sempre deve existir updatable = false → nunca pode ser alterado depois
+     */
+    @Column(name = "created_at", nullable = false, updatable = false)
+    private Instant createdAt;
+
+    // ===========
+    // ⏱️ TIMESTAMP DE ATUALIZAÇÃO
+    // ===========
+
+    /**
+     * 🕒 DATA DE ÚLTIMA ATUALIZAÇÃO
+     *
+     * 👉 Atualizado automaticamente a cada UPDATE
+     *
+     * ✔ Permite rastrear mudanças ✔ Ajuda a identificar atrasos ou problemas
+     */
+    @Column(name = "updated_at")
+    private Instant updatedAt;
+
+    // =============
+    // 🔁 CONTROLE DE CONCORRÊNCIA (CRÍTICO)
+    // =============
+
+    /**
+     * 🔒 VERSION (OPTIMISTIC LOCKING)
+     *
+     * 👉 Controla concorrência entre múltiplos consumidores
+     *
+     * --------------- PROBLEMA QUE RESOLVE:
+     *
+     * Dois consumers processam o mesmo pedido ao mesmo tempo:
+     *
+     * ❌ sem version → ambos sobrescrevem ✅ com version → apenas um consegue
+     *
+     * -----------
+     *
+     * 👉 Impacto:
+     *
+     * ✔ evita inconsistência ✔ protege o banco ✔ garante segurança financeira
+     */
+    @Version
+    private Long version;
+
+    // ===========
+    // ⚙️ CALLBACKS AUTOMÁTICOS DO JPA
+    // ===========
+
+    /**
+     * 📌 Executado antes de inserir no banco
+     *
+     * 👉 Define automaticamente createdAt
+     *
+     * ✔ evita depender de código externo
+     */
+    @PrePersist
+    public void prePersist() {
+        this.createdAt = Instant.now();
+    }
+
+    /**
+     * 📌 Executado antes de atualizar no banco
+     *
+     * 👉 Define automaticamente updatedAt
+     *
+     * ✔ mantém histórico consistente
+     */
+    @PreUpdate
+    public void preUpdate() {
+        this.updatedAt = Instant.now();
+    }
 }

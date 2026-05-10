@@ -1,72 +1,49 @@
 package com.hands_on.arquiteto.messaging.consumer;
 
+import org.slf4j.MDC;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.stereotype.Service;
 import com.hands_on.arquiteto.config.RabbitConfig;
 import com.hands_on.arquiteto.messaging.payload.OrderCreatedEvent;
 import com.hands_on.arquiteto.messaging.payload.PaymentProcessedEvent;
-
+import lombok.extern.slf4j.Slf4j;
 
 /**
- * ============ 📥 PAYMENT CONSUMER — PROCESSADOR DE EVENTOS DE PAGAMENTO ============
+ * ============= 📥 PAYMENT CONSUMER — PROCESSADOR DE PAGAMENTO =============
  *
- * 🧠 VISÃO GERAL: Este componente é responsável por consumir eventos de negócio relacionados à
- * criação de pedidos e executar o processamento de pagamento de forma assíncrona.
+ * 🧠 VISÃO GERAL:
  *
- * Ele faz parte de uma arquitetura orientada a eventos (EDA), onde serviços reagem a eventos ao
- * invés de se comunicarem diretamente.
+ * Este componente consome eventos OrderCreatedEvent e executa o processamento de pagamento de forma
+ * assíncrona.
  *
- * --------------- 📡 FLUXO DO SISTEMA ---------------
+ * 👉 Atua como CONSUMER em uma arquitetura orientada a eventos (EDA)
  *
- * OrderService ↓ OrderEventPublisher ↓ OrderCreatedEvent ↓ RabbitMQ (payment.queue) ↓
- * PaymentConsumer (este componente) ↓ PaymentProcessedEvent ↓ EmailConsumer
+ * ------------- 📡 FLUXO DO SISTEMA -----------
  *
- * ----------------- 🎯 RESPONSABILIDADES -----------------
+ * OrderCreatedEvent ↓ RabbitMQ (payment.queue) ↓ PaymentConsumer (este componente) ↓
+ * PaymentProcessedEvent ↓ EmailConsumer
  *
- * ✅ Consumir evento OrderCreatedEvent ✅ Processar pagamento do pedido ✅ Garantir idempotência
- * (evitar duplicidade) ✅ Publicar próximo evento do fluxo (PaymentProcessedEvent)
+ * ------------ 🎯 RESPONSABILIDADES ------------
  *
- * ---------------- 🔒 IDEMPOTÊNCIA (REGRA CRÍTICA) ----------------
+ * ✅ Consumir OrderCreatedEvent ✅ Processar pagamento ✅ Publicar PaymentProcessedEvent ✅ Garantir
+ * rastreabilidade (correlationId)
  *
- * Este consumer pode receber a mesma mensagem mais de uma vez (retry ou reentrega).
+ * ------------- 🔗 OBSERVABILIDADE (MDC) --------------
  *
- * Portanto, deve garantir:
+ * O correlationId vem no evento.
  *
- * ✅ Um pedido NÃO pode ser pago duas vezes
+ * 👉 Aqui: - recuperamos - colocamos no MDC
  *
- * Estratégia recomendada (produção): - Consultar status do pedido no banco - Se já estiver pago →
- * ignorar
- *
- * Problemas evitados: ❌ Cobrança duplicada ❌ Inconsistência de dados
- *
- * ---------------- 🛡️ RESILIÊNCIA ----------------
- *
- * - Retry automático configurado via Spring - Backoff entre tentativas - Integração com Dead Letter
- * Queue (DLQ)
- *
- * Fluxo de erro:
- *
- * payment.queue → retry → DLX → payment.dlq
- *
- * ------------------ ⚙️ BOAS PRÁTICAS (PRODUÇÃO) -----------------
- *
- * - Substituir System.out por logs estruturados (ex: Logback) - Utilizar correlationId (MDC) para
- * rastreamento - Tratar exceções de forma controlada - Aplicar controle de concorrência (optimistic
- * locking)
+ * ✅ Isso garante: - rastreamento ponta-a-ponta - logs correlacionados
  *
  */
-
-@Service // Registra esta classe como um Bean gerenciado pelo Spring
+@Slf4j
+@Service
 public class PaymentConsumer {
 
-
     /**
-     * 📤 RabbitTemplate
-     *
-     * Responsável por publicar novos eventos após o processamento.
-     *
-     * Neste fluxo: PaymentProcessedEvent → próximo passo do domínio
+     * 📤 Template usado para publicar novos eventos no RabbitMQ
      */
     private final RabbitTemplate rabbitTemplate;
 
@@ -74,211 +51,114 @@ public class PaymentConsumer {
         this.rabbitTemplate = rabbitTemplate;
     }
 
-
-
     /**
-     * ========== 📥 CONSUMIDOR PRINCIPAL — ORDER CREATED EVENT ==========
+     * ============== 📥 CONSUMIDOR PRINCIPAL — ORDER CREATED EVENT ==============
      *
-     * 🧠 Este método reage ao evento:
+     * 👉 Recebe evento: "Pedido foi criado"
      *
-     * 👉 "Um pedido foi criado"
+     * 🔁 Fluxo:
      *
-     * ---------------- 🔁 FLUXO EXECUTADO ------------
+     * 1. Coloca correlationId no MDC 2. Processa pagamento 3. Publica PaymentProcessedEvent
      *
-     * 1. Recebe OrderCreatedEvent 2. Processa pagamento 3. Publica PaymentProcessedEvent
+     * ------------- 🚀 CONCURRENCY ---------------
      *
-     * -------------- 🎯 OBJETIVO --------------
+     * concurrency = "5-20"
      *
-     * Converter um evento de criação de pedido em um evento de pagamento processado, mantendo o
-     * sistema desacoplado e baseado em eventos de domínio.
+     * - mínimo: 5 consumers - máximo: 20 consumers (auto scaling)
      *
-     * ------------- 🚀 CONCURRENCY (ESCALABILIDADE CRÍTICA) ------------
-     *
-     * Este consumer utiliza:
-     *
-     * 👉 concurrency = "5-20"
-     *
-     * O que isso significa:
-     *
-     * ✅ 5 → número mínimo de consumidores (threads) sempre ativos ✅ 20 → número máximo de
-     * consumidores sob alta demanda
-     *
-     * ----------- 🔄 COMPORTAMENTO EM TEMPO DE EXECUÇÃO ----------
-     *
-     * - A aplicação inicia com 5 consumidores processando mensagens em paralelo - Se houver
-     * crescimento da fila (READY ↑), o Spring aumenta automaticamente o número de consumidores -
-     * Pode escalar dinamicamente até 20 consumidores - Quando a carga diminui, volta gradualmente
-     * para 10
-     *
-     * 👉 Isso implementa auto scaling interno baseado em pressão da fila
-     *
-     * ---------- 📈 IMPACTO NA PERFORMANCE ---------
-     *
-     * Mais consumidores: ✅ aumentam significativamente o throughput (mensagens/segundo) ✅ reduzem
-     * tempo total de processamento da fila ✅ diminuem backlog (READY ↓)
-     *
-     * Porém: ⚠️ aumentam uso de CPU ⚠️ aumentam concorrência no banco (UPDATE / SELECT) ⚠️ aumentam
-     * pressão em serviços externos (gateway de pagamento)
-     *
-     * ----------- ⚠️ ATENÇÃO: ESTE É UM FLUXO CRÍTICO (PAGAMENTO) ----------
-     *
-     * Diferente do envio de e-mail, este consumer executa uma operação sensível:
-     *
-     * 👉 cobrança / processamento financeiro
-     *
-     * Portanto:
-     *
-     * ❗ ESTE CONSUMER PRECISA SER IDEMPOTENTE
-     *
-     * Mesmo evento NÃO pode gerar: ❌ cobrança duplicada ❌ inconsistência financeira
-     *
-     * 👉 Boa prática:
-     *
-     * - Verificar status do pedido antes de processar - Se já estiver "PROCESSED" → NÃO executar
-     * novamente
-     *
-     * ------------ ✅ QUANDO USAR ALTA CONCURRENCY -----------
-     *
-     * ✔ Sistemas com alto volume de pedidos (alta taxa de criação) ✔ Processamento intensivo que
-     * precisa escalar horizontalmente ✔ Cenários com backlog frequente (READY alto)
-     *
-     * ----------- ❌ QUANDO EVITAR ALTA CONCURRENCY -----------
-     *
-     * ✖ Integrações com sistemas lentos (ex: gateway que limita requisições) ✖ Banco com alto nível
-     * de contenção (lock/transactions) ✖ Falta de idempotência (risco de duplicidade)
-     *
-     * ----------- ⚠️ RISCOS SE MAL CONFIGURADO ----------
-     *
-     * - Concorrência elevada sem controle → condição de corrida (race condition) - Atualizações
-     * simultâneas no mesmo pedido - Deadlocks no banco - Sobrecarga de APIs externas
-     *
-     * ----------- ⚙️ BOAS PRÁTICAS -------------
-     *
-     * ✔ Garantir idempotência (ESSENCIAL) ✔ Utilizar controle de concorrência (optimistic locking /
-     * versionamento) ✔ Monitorar métricas: - Queue READY - Unacked - Ack rate ✔ Ajustar valores
-     * conforme carga real (tuning contínuo)
-     *
-     * ------------ 💡 ANALOGIA ------------
-     *
-     * - 5 consumidores → equipe fixa de processamento - até 20 consumidores → reforço em momentos
-     * de alta demanda
-     *
-     * 👉 Aqui você está escalando um serviço de pagamento em tempo real
+     * 👉 aumenta throughput sob carga
      *
      */
-
     @RabbitListener(queues = RabbitConfig.PAYMENT_QUEUE, concurrency = "5-20")
     public void process(OrderCreatedEvent event) {
 
-        // ✅ 1. Processa pagamento (simulado)
-        processPayment(event);
-
-        // ✅ 2. Cria o próximo evento de negócio: PaymentProcessedEvent
-        PaymentProcessedEvent paymentProcessedEvent = new PaymentProcessedEvent(event.orderId());
-
-        // ✅ 3. Publica o evento para continuidade do fluxo
-        rabbitTemplate.convertAndSend(RabbitConfig.PAYMENT_EXCHANGE, RabbitConfig.PAYMENT_PROCESSED,
-                paymentProcessedEvent);
-
-
-        // 👉 ideal: usar logger
-        System.out.println("✅ PaymentProcessedEvent publicado | orderId=" + event.orderId());
-
-    }
-
-
-    /**
-     * --------------------------------------------------------------------------------- 💳
-     * PROCESSAMENTO DE PAGAMENTO
-     * ---------------------------------------------------------------------------------
-     *
-     * 🧠 Contém a lógica de negócio responsável por processar o pagamento.
-     *
-     * Em ambiente real, envolveria:
-     *
-     * - Integração com gateway de pagamento - Validação antifraude - Atualização do status no banco
-     *
-     * --------------------------------------------------------------------------------- ⚠️ REGRA
-     * CRÍTICA ---------------------------------------------------------------------------------
-     *
-     * Este método deve ser IDEMPOTENTE:
-     *
-     * Mesmo evento NÃO pode gerar cobrança duplicada.
-     *
-     */
-
-    private void processPayment(OrderCreatedEvent event) {
-        // Simulação de processamento de pagamento
+        // 🔗 1. Propaga correlationId para o contexto do log
+        MDC.put("correlationId", event.correlationId());
 
         try {
-            System.out.println("Processando pagamento: " + event.orderId());
-            Thread.sleep(200); // simula processamento lento
+            log.info("Iniciando processamento de pagamento | orderId={}", event.orderId());
+
+            // 💳 2. Processa pagamento
+            processPayment(event);
+
+            // 📦 3. Cria próximo evento do fluxo
+            PaymentProcessedEvent nextEvent =
+                    new PaymentProcessedEvent(event.orderId(), event.correlationId());
+
+            // 📡 4. Publica evento
+            rabbitTemplate.convertAndSend(RabbitConfig.PAYMENT_EXCHANGE,
+                    RabbitConfig.PAYMENT_PROCESSED, nextEvent);
+
+            log.info("Pagamento concluído e evento publicado | orderId={}", event.orderId());
+
+        } catch (Exception e) {
+
+            // ✅ log estruturado com erro
+            log.error("Erro ao processar pagamento | orderId={}", event.orderId(), e);
+
+            // ❗ permite retry / DLQ
+            throw e;
+
+        } finally {
+            // 🧹 evita vazamento de contexto
+            MDC.clear();
+        }
+    }
+
+    /**
+     * ============= 💳 PROCESSAMENTO DE PAGAMENTO =============
+     *
+     * 👉 Simula lógica de pagamento
+     *
+     * ⚠️ PRODUÇÃO: - gateway de pagamento - antifraude - atualização do banco
+     *
+     * ------------ 🔒 IDEMPOTÊNCIA ------------
+     *
+     * ESTE MÉTODO DEVE SER IDEMPOTENTE:
+     *
+     * ✅ não pode cobrar duas vezes
+     *
+     */
+    private void processPayment(OrderCreatedEvent event) {
+
+        try {
+            log.info("Processando pagamento | orderId={}", event.orderId());
+
+            // 🔄 simulação de latência
+            Thread.sleep(200);
+
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
 
-        System.out.println("Pagamento concluído");
+        log.info("Pagamento processado | orderId={}", event.orderId());
     }
 
-
-
     /**
-     * ================================================================================= ☠️
-     * CONSUMIDOR DE ERROS (DEAD LETTER QUEUE)
-     * =================================================================================
+     * ============= ☠️ CONSUMIDOR DE ERRO (DLQ) ============
      *
-     * 🧠 Este método trata eventos que falharam definitivamente no processamento.
+     * 👉 Recebe mensagens que falharam definitivamente
      *
-     * --------------------------------------------------------------------------------- 📡 ORIGEM
-     * ---------------------------------------------------------------------------------
-     *
-     * payment.queue → falha → retry → DLX → payment.dlq
-     *
-     * --------------------------------------------------------------------------------- 🎯 OBJETIVO
-     * ---------------------------------------------------------------------------------
-     *
-     * - Registrar falha - Permitir auditoria - Evitar perda de mensagem
-     *
-     * --------------------------------------------------------------------------------- ⚠️ REGRAS
-     * IMPORTANTES ---------------------------------------------------------------------------------
-     *
-     * ❌ NÃO reprocessar automaticamente ❌ NÃO gerar retry infinito
-     *
-     * ✅ Tratar como erro definitivo
-     *
-     * --------------------------------------------------------------------------------- 🚀
-     * MELHORIAS FUTURAS
-     * ---------------------------------------------------------------------------------
-     *
-     * - Persistir erro em banco - Enviar alertas (Slack, email) - Criar fluxo de reprocessamento
-     * manual - Adicionar correlationId
+     * Fluxo: payment.queue → retry → DLQ
      *
      */
     @RabbitListener(queues = RabbitConfig.PAYMENT_DLQ)
     public void handleError(OrderCreatedEvent event) {
 
-        // ==========================================================
-        // 📥 RECEBIMENTO DE MENSAGEM COM ERRO
-        // ==========================================================
-        //
-        // Mensagem já foi considerada falha após retries
-        //
-        System.out.println("☠️ Pedido enviado para DLQ: " + event.orderId());
+        // 🔗 manter rastreabilidade também na DLQ
+        MDC.put("correlationId", event.correlationId());
 
-        // ==========================================================
-        // 📌 POSSÍVEIS AÇÕES (FUTURO)
-        // ==========================================================
-        //
-        // Aqui você poderia:
-        //
-        // - Salvar erro em banco
-        // - Notificar times (Slack, email, etc.)
-        // - Disparar reprocessamento manual
-        // - Gerar métricas (monitoramento)
-        //
-        // Exemplo:
-        // errorRepository.save(...)
+        try {
+            log.error("Mensagem enviada para DLQ | orderId={}", event.orderId());
 
+            // 👉 aqui você implementaria:
+            // - salvar erro em banco
+            // - alertar equipe
+            // - reprocessamento manual
+
+        } finally {
+            MDC.clear();
+        }
     }
 }
 

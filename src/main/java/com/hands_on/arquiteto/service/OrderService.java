@@ -1,53 +1,71 @@
 package com.hands_on.arquiteto.service;
 
+// 📦 Tipos básicos usados no domínio financeiro
 import java.math.BigDecimal;
+// Marca a classe como componente de negócio (Service)
 import org.springframework.stereotype.Service;
+// 📦 Entidade de domínio (representa o pedido no sistema)
 import com.hands_on.arquiteto.entity.Order;
+// 📡 Componente responsável por publicar eventos no RabbitMQ
 import com.hands_on.arquiteto.messaging.publisher.OrderEventPublisher;
+// 🗄️ Repositório JPA (acesso ao banco de dados)
 import com.hands_on.arquiteto.repository.OrderRepository;
+// 🔄 Controle de transação (commit/rollback automático)
 import jakarta.transaction.Transactional;
+// 🪵 Logger estruturado (log.info, log.error...)
+import lombok.extern.slf4j.Slf4j;
+
 
 /**
- * ======== CAMADA: SERVICE (Regra de Negócio / Domínio) =========
+ * ========== 🧠 CAMADA: SERVICE (Regra de Negócio / Domínio) ==========
  *
- * Esta classe representa a camada de serviço da aplicação.
+ * 🎯 RESPONSABILIDADE:
  *
- * RESPONSABILIDADES PRINCIPAIS: - Implementar regras de negócio - Orquestrar o fluxo da aplicação -
- * Coordenar comunicação entre camadas: → Controller (entrada HTTP) → Repository (persistência no
- * banco) → Messaging (RabbitMQ)
+ * - Orquestrar o fluxo de criação de pedidos - Persistir dados no banco - Publicar eventos no
+ * RabbitMQ
  *
- * IMPORTANTE: - NÃO deve conter lógica de transporte (HTTP, JSON, etc.) - NÃO deve acessar banco
- * diretamente via SQL - NÃO deve conhecer detalhes de infraestrutura externa
+ * ---------- 🔗 OBSERVABILIDADE (MDC + correlationId) ----------
  *
- * Em termos arquiteturais: → Essa é a camada central da aplicação (coração do sistema)
+ * Este serviço NÃO cria o correlationId.
  *
- * Fluxo geral: Controller → Service → Repository + Messaging
+ * 👉 Ele apenas CONSOME o correlationId criado no Controller via MDC:
+ *
+ * MDC.put("correlationId", "abc-123")
+ *
+ * ✅ Isso garante: - rastreamento ponta-a-ponta - logs correlacionados entre camadas
+ *
+ * ---------- ⚠️ IMPORTANTE:
+ *
+ * O MDC funciona por thread → não deve ser alterado aqui
+ *
  */
+@Slf4j
 @Service
 public class OrderService {
 
     /**
-     * Repositório de persistência (Spring Data JPA)
+     * ========== 🗄️ REPOSITÓRIO (Persistência) ==========
      *
-     * Função: - Salvar, buscar e manipular entidades no banco - Abstrai completamente SQL
-     *
-     * Aqui usamos: → PostgreSQL via Hibernate (JPA)
+     * 👉 Responsável por salvar e consultar dados no banco 👉 Usa Spring Data JPA (abstrai SQL)
      */
     private final OrderRepository orderRepository;
+
     /**
-     * Componente responsável por publicar eventos no RabbitMQ
+     * ============= 📡 PUBLISHER (Integração com RabbitMQ) =============
      *
-     * Função: - Enviar mensagens para outras partes do sistema - Permitir arquitetura orientada a
-     * eventos (event-driven)
-     *
-     * Neste caso: → Publica evento "pedido criado"
+     * 👉 Responsável por enviar eventos para o broker 👉 Permite arquitetura orientada a eventos
+     * (EDA)
      */
     private final OrderEventPublisher orderPublisher;
 
     /**
-     * Injeção de dependências via construtor (boa prática)
+     * =========== 🔧 CONSTRUTOR (Injeção de Dependência) ==========
      *
-     * O Spring automaticamente injeta: - OrderRepository - OrderPublisher
+     * O Spring injeta automaticamente:
+     *
+     * ✔ OrderRepository ✔ OrderEventPublisher
+     *
+     * ✅ Boa prática: - Imutabilidade - Testabilidade
      */
     public OrderService(OrderRepository orderRepository, OrderEventPublisher orderPublisher) {
         this.orderRepository = orderRepository;
@@ -55,76 +73,75 @@ public class OrderService {
     }
 
     /**
-     * ========= CASO DE USO: Criar um novo pedido (Order) =========
+     * ============= 🧩 CASO DE USO: CRIAR PEDIDO ============
      *
-     * Este método representa um fluxo de negócio completo.
+     * 🔁 FLUXO COMPLETO:
      *
-     * ETAPAS DO PROCESSO:
+     * 1. Recupera correlationId do MDC 2. Cria entidade Order em memória 3. Persiste no banco 4.
+     * Publica evento no RabbitMQ 5. Retorna resultado
      *
-     * 1) Criação da entidade Order em memória - status inicial: "CREATED" - ainda NÃO foi
-     * persistida no banco
+     * ---------------- 💡 TRANSAÇÃO
      *
-     * 2) Persistência no banco de dados - o pedido passa a existir no PostgreSQL
+     * @Transactional:
      *
-     * 3) Publicação de evento no RabbitMQ - envia mensagem para exchange - outros sistemas podem
-     * reagir (ex: pagamento, envio, etc.)
+     *                 - Garante consistência no banco - Se falhar → rollback automático
      *
-     * RESULTADO: - Pedido criado e armazenado - Evento disparado para integração assíncrona
+     *                 ⚠️ IMPORTANTE: A publicação no RabbitMQ NÃO faz parte da transação
      *
-     * ========== CONCEITOS IMPORTANTES ENVOLVIDOS ==========
+     *                 👉 risco: - salvar no banco e falhar no evento
      *
-     * ✔ Arquitetura orientada a eventos: - desacoplamento entre serviços - comunicação via
-     * mensageria
+     *                 ✔ solução real: - Outbox Pattern (produção)
      *
-     * ✔ Persistência com JPA: - entidade salva automaticamente
-     *
-     * ✔ Separação de responsabilidades: - Service → regra de negócio - Repository → banco -
-     * Messaging → integração
-     *
-     * ========== PONTOS DE ATENÇÃO (MUNDO REAL) ==========
-     *
-     * ⚠ Falta de transação (@Transactional): - se falhar após salvar, pode gerar inconsistência
-     *
-     * ⚠ Ordem das operações: - salva no banco antes de publicar evento - pode gerar problemas se a
-     * publicação falhar
-     *
-     * ✔ Solução comum: - usar padrão "Outbox Pattern" - garantir consistência entre banco e
-     * mensageria
-     *
-     * ⚠ Validação de entrada: - aqui não temos validação (ex: valor negativo) - importante para
-     * robustez do sistema
-     *
-     * @param amount valor monetário do pedido
-     * @return Order criada e persistida
      */
     @Transactional
     public Order createOrder(BigDecimal amount) {
-        /**
-         * 1. Criação da entidade em memória
-         *
-         * - Ainda NÃO está no banco - Apenas objeto Java
-         */
-        Order savedOrder = Order.builder().amount(amount).status("CREATED").build();
-        /**
-         * 2. Persistência no banco de dados
-         *
-         * - Aqui o Hibernate executa um INSERT - O ID (UUID) é gerado automaticamente
-         */
-        orderRepository.save(savedOrder);
-        /**
-         * 3. Publicação de evento no RabbitMQ
-         *
-         * - Dispara um evento de domínio: "Order Created"
-         *
-         * - Outros serviços podem consumir: → pagamento → envio → faturamento
-         */
-        orderPublisher.publish(savedOrder);
-        /**
-         * Retorno do objeto persistido
-         *
-         * - Já contém ID gerado - Status ainda é "CREATED"
-         */
-        return savedOrder;
-    }
 
+        // 🪵 Log de início do processamento
+        log.info("Iniciando criação de pedido | amount={}", amount);
+
+        /**
+         * =========== 1. CRIAÇÃO DA ENTIDADE EM MEMÓRIA ===========
+         *
+         * 👉 Ainda NÃO está no banco 👉 Apenas um objeto Java
+         *
+         * status = CREATED → indica início do fluxo
+         */
+        Order order = Order.builder().amount(amount) // 💰 valor do pedido
+                .status("CREATED") // 📊 estado inicial
+                .build();
+
+        /**
+         * ============= 2. PERSISTÊNCIA NO BANCO =============
+         *
+         * 👉 Aqui ocorre: - execução do INSERT via Hibernate - geração automática do ID (UUID)
+         *
+         * ✅ Após isso: - pedido existe no banco
+         */
+        orderRepository.save(order);
+
+        // 🪵 Log após persistência
+        log.info("Pedido persistido com sucesso | orderId={}", order.getId());
+
+        /**
+         * ============ 3. PUBLICAÇÃO DE EVENTO ============
+         *
+         * 👉 Dispara evento: "OrderCreated"
+         *
+         * 👉 Outros serviços reagem: - PaymentConsumer → processa pagamento - EmailConsumer → envia
+         * notificação
+         *
+         * ✅ Comunicação assíncrona ✅ Desacoplamento entre serviços
+         */
+        orderPublisher.publish(order);
+
+        // 🪵 Log após publicação
+        log.info("Evento OrderCreated publicado | orderId={}", order.getId());
+
+        /**
+         * ============= 4. RETORNO =============
+         *
+         * 👉 Retorna entidade persistida 👉 Já contém ID gerado
+         */
+        return order;
+    }
 }

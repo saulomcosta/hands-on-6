@@ -1,112 +1,127 @@
 package com.hands_on.arquiteto.messaging.publisher;
 
-// Classe responsável por enviar mensagens para o RabbitMQ
-// utilizando o RabbitTemplate do Spring
+import org.slf4j.MDC;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
-// Indica que essa classe é um componente gerenciado pelo Spring
-// permitindo injeção de dependências e uso em outros serviços
 import org.springframework.stereotype.Service;
 import com.hands_on.arquiteto.config.RabbitConfig;
-// Importa a entidade Order (objeto que será enviado como mensagem)
 import com.hands_on.arquiteto.entity.Order;
 import com.hands_on.arquiteto.messaging.payload.OrderCreatedEvent;
-
+import lombok.extern.slf4j.Slf4j;
 
 /**
- * ==========📤 ORDER EVENT PUBLISHER — PUBLICADOR DE EVENTOS DE DOMÍNIO ==========
+ * ============= 📤 ORDER EVENT PUBLISHER — PUBLICADOR DE EVENTOS DE DOMÍNIO =============
  *
- * 🧠 VISÃO GERAL: Este componente é responsável por publicar eventos de domínio no RabbitMQ,
- * representando mudanças de estado relevantes dentro do sistema.
+ * 🧠 VISÃO GERAL:
  *
- * Ele faz parte da arquitetura orientada a eventos (Event-Driven Architecture), onde serviços não
- * se comunicam diretamente, mas reagem a eventos.
+ * Este componente é responsável por publicar eventos no RabbitMQ, representando mudanças relevantes
+ * no estado do sistema.
  *
- * ----------- 🎯 RESPONSABILIDADE -----------
+ * 👉 Atua como PRODUTOR (Producer) no modelo de mensageria.
  *
- * ✅ Converter entidade de domínio (Order) em evento de negócio ✅ Publicar evento no broker
- * (RabbitMQ) ✅ Garantir desacoplamento entre serviços
+ * -------------- 🎯 RESPONSABILIDADE -------------
  *
- * ------------ 📡 CONTEXTO ARQUITETURAL ------------
+ * ✅ Converter entidade de domínio (Order) em evento de negócio ✅ Publicar o evento no RabbitMQ ✅
+ * Garantir desacoplamento entre componentes
  *
- * OrderService ↓ OrderEventPublisher (este componente) ↓ RabbitMQ (Exchange → Queue) ↓ Consumers
- * (Payment, Email, etc.)
+ * ----------- 📡 CONTEXTO ARQUITETURAL -----------
  *
- * -------------- ⚠️ PRINCÍPIO IMPORTANTE --------------
+ * Controller ↓ Service (OrderService) ↓ OrderEventPublisher (este componente) ↓ RabbitMQ (Exchange
+ * → Queue) ↓ Consumers (Payment, Email, etc.)
+ *
+ * ------------- 🔗 OBSERVABILIDADE — CORRELATION ID ------------
+ *
+ * Este componente recupera o correlationId do MDC:
+ *
+ * 👉 MDC.get("correlationId")
+ *
+ * E o inclui no evento enviado ao RabbitMQ.
+ *
+ * ✅ Isso permite: - rastrear o evento entre serviços - correlacionar logs distribuídos - debugar o
+ * fluxo completo (HTTP → MQ → Consumer)
+ *
+ * ⚠️ IMPORTANTE: O MDC NÃO é propagado automaticamente entre serviços.
+ *
+ * 👉 Portanto, precisamos colocar o correlationId dentro do evento.
+ *
+ * --------------- ⚠️ PRINCÍPIO IMPORTANTE ------------
  *
  * ❌ NÃO enviar entidades (Order) ✅ SEMPRE enviar eventos de domínio (OrderCreatedEvent)
  *
- * Isso garante: - Baixo acoplamento - Independência entre serviços - Evolução segura do sistema
+ * Benefícios:
  *
- * -------------- ✅ BENEFÍCIOS --------------
- *
- * - Arquitetura desacoplada - Facilidade de escalar consumidores - Clareza semântica (eventos de
- * negócio) - Base para microservices e Kafka
+ * ✔ baixo acoplamento ✔ evolução independente dos serviços ✔ clareza semântica (evento representa
+ * um fato de negócio)
  *
  */
+@Slf4j
 @Service
 public class OrderEventPublisher {
 
-
     /**
-     * 📤 RabbitTemplate
+     * =============== 📤 RABBIT TEMPLATE =============
      *
-     * 🧠 Componente responsável por comunicação com o RabbitMQ.
+     * Componente do Spring responsável por enviar mensagens ao RabbitMQ.
      *
-     * Permite: - Converter objetos Java em JSON automaticamente - Enviar mensagens para exchanges -
-     * Trabalhar como produtor (Producer)
+     * Funções: - Converter objeto Java → JSON automaticamente - Enviar para exchange com routing
+     * key
+     *
      */
     private final RabbitTemplate rabbitTemplate;
 
-
     /**
      * 🔧 Injeção de dependência via construtor
-     *
-     * O Spring injeta automaticamente: - RabbitTemplate (cliente do RabbitMQ)
-     *
-     * ✅ Boa prática: - Facilita testes - Torna a classe imutável
      */
     public OrderEventPublisher(RabbitTemplate rabbitTemplate) {
         this.rabbitTemplate = rabbitTemplate;
     }
 
-
     /**
-     * ============== 📤 PUBLICAÇÃO DE EVENTO: ORDER CREATED ==============
+     * ============== 📡 PUBLICAÇÃO DE EVENTO: ORDER CREATED ==============
      *
-     * 🧠 Este método representa o fato de negócio:
+     * 🧠 Este método representa o evento de negócio:
      *
      * 👉 "Um pedido foi criado"
      *
-     * ------------- 🔁 FLUXO EXECUTADO -------------
+     * ------------- 🔁 FLUXO EXECUTADO ------------
      *
-     * 1. Recebe entidade Order 2. Converte para OrderCreatedEvent 3. Publica evento no RabbitMQ
+     * 1. Recupera correlationId do MDC 2. Converte entidade Order → OrderCreatedEvent 3. Publica
+     * evento no RabbitMQ
      *
-     * ------------- 📦 POR QUE CONVERTER PARA EVENTO? -------------
+     * -------------- 📦 ESTRUTURA DO EVENTO --------------
      *
-     * ❌ Entidade (Order) possui: - muitos campos - regras internas - acoplamento com banco
+     * O evento contém:
      *
-     * ✅ Evento (OrderCreatedEvent) possui: - apenas dados necessários - sem dependência de
-     * infraestrutura - significado claro de negócio
+     * - orderId → identificação do pedido - amount → valor do pedido - correlationId → rastreamento
+     * distribuído
      *
-     * ----------- 📡 DESTINO -----------
+     * -------------- 🎯 RESULTADO --------------
      *
-     * Exchange: order.exchange Routing Key: order.created
-     *
-     * ---------- 🎯 RESULTADO ----------
-     *
-     * Outros serviços passam a reagir de forma assíncrona:
+     * Outros serviços podem reagir:
      *
      * - PaymentConsumer → processa pagamento - EmailConsumer → envia notificação
      *
-     * ----------- ⚠️ BOAS PRÁTICAS -----------
+     * ----------------⚠️ BOAS PRÁTICAS ------------
      *
-     * ✅ Publicar apenas após persistência no banco ✅ Garantir consistência (ideal: Outbox Pattern)
-     * ✅ Evitar lógica de negócio no publisher
+     * ✅ Publicar apenas após persistência no banco ✅ Incluir correlationId para observabilidade ✅
+     * Evitar lógica de negócio no publisher
      *
      */
     public void publish(Order order) {
-        OrderCreatedEvent event = new OrderCreatedEvent(order.getId(), order.getAmount());
-        rabbitTemplate.convertAndSend(RabbitConfig.ORDER_EXCHANGE, RabbitConfig.ORDER_CREATED,
-                event);
+
+        // 🔗 Recupera correlationId do contexto atual (MDC)
+        String correlationId = MDC.get("correlationId");
+
+        // 📦 Cria evento de domínio com dados necessários (desacoplado da entidade)
+        OrderCreatedEvent event =
+                new OrderCreatedEvent(order.getId(), order.getAmount(), correlationId);
+
+        // 🪵 Log estruturado para rastreamento da publicação
+        log.info("Publicando evento OrderCreated | orderId={}", order.getId());
+
+        // 📡 Envia mensagem para o RabbitMQ
+        rabbitTemplate.convertAndSend(RabbitConfig.ORDER_EXCHANGE, // exchange
+                RabbitConfig.ORDER_CREATED, // routing key
+                event // payload (evento)
+        );
     }
 }
